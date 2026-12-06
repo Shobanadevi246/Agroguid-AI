@@ -1,0 +1,50 @@
+// End-to-end API self-test:  npm start (other terminal) then  BASE=http://localhost:8085 npm test
+const assert = require('assert');
+const content = require('./data/content'), videos = require('./data/videos');
+const BASE = process.env.BASE || 'http://localhost:8085';
+let token; const call = async (m, p, b) => { const r = await fetch(BASE + '/api' + p, { method: m, headers: { 'content-type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: b ? JSON.stringify(b) : undefined }); return { s: r.status, j: await r.json().catch(() => ({})) }; };
+const ans = (qs, ok) => Object.fromEntries(qs.map(q => [q.id, ok ? q.correct : (q.correct + 1) % 4]));
+(async () => {
+  const n = Date.now() % 1e9, mobile = '9' + String(n).padStart(9, '0').slice(-9);
+  let r = await call('POST', '/auth/signup', { name: 'Test Farmer', mobile, email: `t${n}@x.com`, place: 'Madurai', state: 'Tamil Nadu', country: 'India', language: 'ta', password: 'Farm@1234' });
+  assert.equal(r.s, 200); assert(r.j.qr.startsWith('data:image/png')); token = r.j.token; console.log('✓ signup + QR');
+  await new Promise(r => setTimeout(r, 400));
+  const qrTok = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, '..', 'storage', 'db.json'), 'utf8')).users.find(u => u.mobile === mobile).qrToken; // test reads the dev JSON db directly
+  r = await call('POST', '/auth/signup', { name: 'Dup', mobile, email: 'd@x.com', place: 'a', state: 'b', country: 'c', language: 'en', password: 'Farm@1234' }); assert.equal(r.s, 409); console.log('✓ duplicate blocked');
+  token = null; r = await call('POST', '/auth/login', { qrToken: 'AGROGUIDE:' + qrTok, password: 'wrong' }); assert.equal(r.s, 401);
+  r = await call('POST', '/auth/login', { qrToken: 'AGROGUIDE:' + qrTok, password: 'Farm@1234' }); assert.equal(r.s, 200); token = r.j.token; console.log('✓ QR + password login');
+  r = await call('POST', '/auth/login', { identifier: mobile, password: 'Farm@1234' }); assert.equal(r.s, 200);
+  r = await call('POST', '/auth/login', { identifier: `t${n}@x.com`, password: 'Farm@1234' }); assert.equal(r.s, 200); console.log('✓ mobile / email login');
+  r = await call('GET', '/assessment/initial'); assert(!JSON.stringify(r.j).includes('"correct"')); console.log('✓ answers not leaked to client');
+  // traditional strong, modern weak -> IT videos
+  r = await call('POST', '/assessment/initial', { answers: { traditional: ans(content.assessments.traditional.questions, true), modern: ans(content.assessments.modern.questions, false) } });
+  assert.equal(r.j.gap.code, 'modern_gap'); assert(r.j.path.every(v => v.category === 'it')); console.log('✓ trad strong + modern weak -> IT videos');
+  r = await call('POST', '/assessment/initial', { answers: { traditional: ans(content.assessments.traditional.questions, false), modern: ans(content.assessments.modern.questions, true) } });
+  assert(r.j.path.every(v => v.category === 'agri')); console.log('✓ modern strong + trad weak -> Agriculture videos');
+  r = await call('POST', '/assessment/initial', { answers: { traditional: ans(content.assessments.traditional.questions, true), modern: ans(content.assessments.modern.questions, true) } });
+  assert(r.j.path.every(v => v.category === 'prec')); console.log('✓ both strong -> Precaution videos');
+  r = await call('POST', '/assessment/initial', { answers: { traditional: ans(content.assessments.traditional.questions, false), modern: ans(content.assessments.modern.questions, true) } });
+  const first = r.j.path[0].id, second = r.j.path[1].id, vq = videos.find(v => v.id === first).questions;
+  r = await call('GET', `/progress/video/${first}/quiz`); assert.equal(r.s, 403); console.log('✓ quiz locked until video watched');
+  r = await call('GET', `/progress/video/${second}/quiz`); assert.equal(r.s, 403);
+  r = await call('POST', `/progress/video/${second}/watch`, { pct: 100 }); assert.equal(r.s, 403); console.log('✓ next video locked');
+  r = await call('POST', `/progress/video/${first}/watch`, { pct: 40 }); assert.equal(r.j.status, 'assigned');
+  r = await call('GET', '/alerts'); assert(r.j.some(a => a.type === 'video')); console.log('✓ incomplete-video alert');
+  const watch = () => call('POST', `/progress/video/${first}/watch`, { pct: 100, completed: true });
+  await watch(); r = await call('POST', `/progress/video/${first}/quiz`, { answers: ans(vq, false) }); assert.equal(r.j.action.type, 'rewatch'); console.log('✓ fail #1 -> rewatch');
+  r = await call('GET', `/progress/video/${first}/quiz`); assert.equal(r.s, 403);
+  await watch(); r = await call('POST', `/progress/video/${first}/quiz`, { answers: ans(vq, false) }); assert.equal(r.j.action.type, 'choice'); console.log('✓ fail #2 -> choice (rewatch or expert)');
+  r = await call('POST', `/progress/video/${first}/choice`, { choice: 'rewatch' }); assert.equal(r.j.status, 'rewatch');
+  await watch(); r = await call('POST', `/progress/video/${first}/quiz`, { answers: ans(vq, false) }); assert.equal(r.j.action.type, 'expert'); const rid = r.j.action.request.id; console.log('✓ fail #3 -> human expert call');
+  token = null; r = await call('POST', '/auth/login', { identifier: 'expert1@agroguide.in', password: 'Expert@123' }); assert.equal(r.j.user.role, 'expert'); const ex = r.j.token; token = ex;
+  r = await call('GET', '/expert/queue'); assert(r.j.requests.some(x => x.id === rid)); console.log('✓ expert sees request; analytics rows:', r.j.analytics.length);
+  r = await call('POST', `/expert/${rid}/end`, { notes: 'explained' }); assert(r.j.ok);
+  token = (await call('POST', '/auth/login', { identifier: mobile, password: 'Farm@1234' })).j.token;
+  r = await call('POST', `/progress/video/${first}/quiz`, { answers: ans(vq, true) }); assert.equal(r.j.passed, true); assert(r.j.action.nextVideoId === second); console.log('✓ after expert -> quiz pass -> next video unlocked');
+  r = await call('POST', '/diary', { text: 'Sowed paddy and applied urea', activity: 'sowing' }); assert.equal(r.s, 200);
+  r = await call('POST', '/diary/analyze'); assert(r.j.nextSteps?.length); console.log('✓ diary AI analysis');
+  r = await call('POST', '/community', { text: 'My leaves are yellow, help?' }); assert.equal(r.s, 200);
+  r = await call('POST', '/applications', { schemeId: 'pm-kisan' }); assert.equal(r.s, 200); console.log('✓ community + scheme tracker');
+  const s = await call('GET', '/sections/it?lang=en'); assert.equal(s.j.topics.length, 6);
+  console.log('\nALL CHECKS PASSED');
+})().catch(e => { console.error('✗ FAILED', e); process.exit(1); });

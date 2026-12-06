@@ -1,0 +1,27 @@
+{
+  "name": "agroguide-ai",
+  "version": "1.0.0",
+  "description": "AgroGuide AI - multilingual, voice-first learning platform for farmers with multi-agent AI",
+  "main": "server/index.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "test": "node server/selftest.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "compression": "^1.8.2",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "helmet": "^8.3.0",
+    "html5-qrcode": "^2.3.8",
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^2.5.0",
+    "qrcode": "^1.5.4"
+  }
+}
