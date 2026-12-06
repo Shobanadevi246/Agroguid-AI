@@ -1,20 +1,15 @@
 # One-click deploy on Render.com: New + > Blueprint > pick this repo.
-# NOTE: persistent disk needs a paid instance (starter). On the free plan data is lost on every restart.
+# Free plan uses temporary storage; user data may be lost after a restart or redeploy.
 services:
   - type: web
     name: agroguide-ai
     runtime: node
-    plan: starter
+    plan: free
+    rootDir: agroguide-ai
     buildCommand: npm install --omit=dev
     startCommand: node server/index.js
     healthCheckPath: /healthz
-    disk:
-      name: agroguide-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
-      - key: DATA_DIR
-        value: /var/data
       - key: JWT_SECRET
         generateValue: true
       - key: ADMIN_EMAIL
